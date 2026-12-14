@@ -5,7 +5,7 @@ inputs:
     description: 'A coupling secret for a party is required in order to update contributions.'
     required: true
   party-id:
-    description: 'A coupling secret for a party is required in order to update contributions.'
+    description: 'The ID of the Coupling party the contribution will be saved to. Must be the same party as the coupling secret.'
     required: true
   contribution-file:
     description: 'A JSON containing the contribution information'
@@ -19,7 +19,7 @@ inputs:
     default: ''
     required: false
   save-contribution:
-    description: 'Should save contribution'
+    description: 'Should save contribution. When not "true", the action runs as a dry run: it shows the contribution file but does not install the Coupling CLI, contact Coupling, or require the coupling secret.'
     default: 'true'
     required: false
   cycle-time-from-first-commit:
@@ -33,8 +33,18 @@ inputs:
 runs:
   using: "composite"
   steps:
+    - name: Check Coupling Secret
+      if: ${{ inputs.save-contribution == 'true' }}
+      shell: bash
+      env:
+        COUPLING_SECRET: ${{ inputs.coupling-secret }}
+      run: |-
+        if [ -z "$COUPLING_SECRET" ]; then
+          echo "::error::coupling-secret is empty, but save-contribution is 'true'. Provide a coupling secret, or set save-contribution to 'false' for a dry run."
+          exit 1
+        fi
     - name: Install Coupling CLI (Java)
-      if: ${{ inputs.cli-type == 'jvm' }}
+      if: ${{ inputs.save-contribution == 'true' && inputs.cli-type == 'jvm' }}
       shell: bash
       run: |-
         mkdir ~/.coupling
@@ -42,11 +52,11 @@ runs:
         echo "~/.coupling/coupling-cli/bin" >> $GITHUB_PATH
     - name: Setup Node
       uses: actions/setup-node@v7
-      if: ${{ inputs.cli-type == 'js' }}
+      if: ${{ inputs.save-contribution == 'true' && inputs.cli-type == 'js' }}
       with:
-        node-version: 20
+        node-version: 24
     - name: Install Coupling CLI (JS)
-      if: ${{ inputs.cli-type == 'js' }}
+      if: ${{ inputs.save-contribution == 'true' && inputs.cli-type == 'js' }}
       shell: bash
       run: |-
         mkdir -p ~/.coupling/coupling-cli-js
@@ -55,18 +65,21 @@ runs:
         npm install
         npm link
     - name: Verify Connectivity
+      if: ${{ inputs.save-contribution == 'true' }}
       shell: bash
       env:
         COUPLING_CLI_ACCESS_TOKEN: ${{ inputs.coupling-secret }}
       run: coupling party list
     - name: Create Link to Github
-      if: "${{ github.event.inputs.link == '' }}"
+      if: ${{ inputs.link == '' }}
       shell: bash
       run: echo "CONTRIBUTION_GITHUB_LINK=$GITHUB_SERVER_URL/$GITHUB_REPOSITORY/commit/$(cat ${{ inputs.contribution-file }} | jq  -r .lastCommit)" >> "$GITHUB_ENV"
     - name: Include Link
-      if: "${{ github.event.inputs.link != '' }}"
+      if: ${{ inputs.link != '' }}
       shell: bash
-      run: echo "CONTRIBUTION_GITHUB_LINK=${{ github.event.inputs.link }}" >> "$GITHUB_ENV"
+      env:
+        CONTRIBUTION_LINK: ${{ inputs.link }}
+      run: echo "CONTRIBUTION_GITHUB_LINK=$CONTRIBUTION_LINK" >> "$GITHUB_ENV"
     - name: Enable Cycle Time From First Commit
       if: "${{ inputs.cycle-time-from-first-commit  == 'true' }}"
       shell: bash
@@ -79,7 +92,8 @@ runs:
       if: ${{ inputs.save-contribution == 'true' }}
       env:
         COUPLING_CLI_ACCESS_TOKEN: ${{ inputs.coupling-secret }}
-      run: coupling party --party-id ${{ inputs.party-id }} contribution save --link $CONTRIBUTION_GITHUB_LINK $CYCLE_TIME_FROM_FIRST_COMMIT --cycle-time="${{ inputs.cycle-time }}" --input-json "$(cat ${{ inputs.contribution-file }})"
+      run: coupling party --party-id ${{ inputs.party-id }} contribution save --link "$CONTRIBUTION_GITHUB_LINK" $CYCLE_TIME_FROM_FIRST_COMMIT --cycle-time="${{ inputs.cycle-time }}" --input-json "$(cat ${{ inputs.contribution-file }})"
     - name: Uninstall Coupling CLI
+      if: ${{ always() && inputs.save-contribution == 'true' }}
       shell: bash
-      run: rm -r ~/.coupling
+      run: rm -rf ~/.coupling
